@@ -1,0 +1,1062 @@
+import React, { useState, useEffect } from 'react';
+import { useAuth } from '@/hooks/useAuth';
+import { useNavigate } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Card, CardContent } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Eye, EyeOff, Plus, RefreshCw, Clock, Send, Download, Copy, ExternalLink, Globe, Info, Settings, QrCode, Key, Shield, History as HistoryIcon } from 'lucide-react';
+import { useToast } from '@/components/ui/use-toast';
+
+// Import our extracted components
+import PortfolioOverview from '../components/wallet-dashboard/PortfolioOverview';
+import WalletList from '../components/wallet-dashboard/WalletList';
+import SendTransactionModal from '../components/wallet-dashboard/modals/SendTransactionModal';
+
+// Import our custom hooks
+import { useWalletData } from '@/hooks/wallet-dashboard/useWalletData';
+import { useWalletModals } from '@/hooks/wallet-dashboard/useWalletModals';
+import { useNetworkManagement } from '@/hooks/wallet-dashboard/useNetworkManagement';
+import { WalletService } from '@/wallet-generation';
+
+const WalletDashboardNew = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [hideBalances, setHideBalances] = useState(false);
+  const { toast: showToast } = useToast();
+
+  // Transaction state
+  const [transactions, setTransactions] = useState([]);
+  const [transactionsLoading, setTransactionsLoading] = useState(false);
+  const [selectedTransaction, setSelectedTransaction] = useState(null);
+  const [showTransactionDetails, setShowTransactionDetails] = useState(false);
+  
+  // Wallet filtering for transactions
+  const [selectedWalletFilter, setSelectedWalletFilter] = useState('all');
+  const [selectedNetworkFilter, setSelectedNetworkFilter] = useState('all');
+
+  // Use our custom hooks
+  const { wallets, loading, refreshBalances } = useWalletData(user?.id);
+  const { modals, openModal, closeModal } = useWalletModals();
+  const {
+    walletNetworks,
+    setWalletNetworks,
+    networkBalances,
+    setNetworkBalances,
+    selectedNetwork,
+    setSelectedNetwork,
+    getWalletNetwork,
+    handleNetworkSwitch,
+    refreshBalanceForNetwork
+  } = useNetworkManagement();
+
+  // Initialize wallet networks when wallets are loaded
+  useEffect(() => {
+    if (wallets.length > 0 && Object.keys(walletNetworks).length === 0) {
+      const initialWalletNetworks: Record<string, string> = {};
+      wallets.forEach(wallet => {
+        initialWalletNetworks[wallet.id] = wallet.network;
+      });
+      setWalletNetworks(initialWalletNetworks);
+      console.log('🔍 Initialized wallet networks:', initialWalletNetworks);
+      
+      // Initialize selectedNetwork to the first wallet's network
+      if (wallets.length > 0) {
+        setSelectedNetwork(wallets[0].network || 'ethereum');
+      }
+    }
+  }, [wallets, walletNetworks, setWalletNetworks, setSelectedNetwork]);
+
+  // Initialize network balances for each wallet
+  useEffect(() => {
+    if (wallets.length > 0 && selectedNetwork) {
+      wallets.forEach(wallet => {
+        const cacheKey = `${wallet.id}-${selectedNetwork}`;
+        
+        console.log('🔍 Initializing balance for wallet:', {
+          walletId: wallet.id,
+          network: selectedNetwork,
+          cacheKey,
+          address: wallet.wallet_address
+        });
+        
+        // Only set loading state if we don't already have a cached balance
+        setNetworkBalances(prev => {
+          const existingBalance = prev[cacheKey];
+          console.log('🔍 Existing balance check:', {
+            cacheKey,
+            existingBalance,
+            hasBalance: !!existingBalance?.balance,
+            isLoading: existingBalance?.isLoading
+          });
+          
+          if (existingBalance && !existingBalance.isLoading) {
+            // Keep existing balance, don't reset to loading
+            console.log('✅ Keeping existing balance for:', cacheKey);
+            return prev;
+          }
+          
+          // Only set loading for new wallets or if no cached balance exists
+          console.log('🔄 Setting loading state for:', cacheKey);
+          return {
+            ...prev,
+            [cacheKey]: { 
+              balance: existingBalance?.balance || undefined, 
+              symbol: getNetworkSymbol(selectedNetwork), 
+              isLoading: true 
+            }
+          };
+        });
+
+        // Fetch initial balance from blockchain
+        refreshBalanceForNetwork(wallet.id, selectedNetwork, wallets).then(blockchainBalance => {
+          if (blockchainBalance) {
+            console.log('✅ Initial balance fetched:', blockchainBalance);
+            setNetworkBalances(prev => ({
+              ...prev,
+              [cacheKey]: { ...blockchainBalance, isLoading: false }
+            }));
+          } else {
+            console.log('❌ No balance returned, showing 0.0');
+            setNetworkBalances(prev => ({
+              ...prev,
+              [cacheKey]: { 
+                balance: '0.0', 
+                symbol: getNetworkSymbol(selectedNetwork), 
+                isLoading: false 
+              }
+            }));
+          }
+        }).catch(error => {
+          console.error('❌ Failed to fetch initial balance:', error);
+          setNetworkBalances(prev => ({
+            ...prev,
+            [cacheKey]: { 
+              balance: '0.0', 
+              symbol: getNetworkSymbol(selectedNetwork), 
+              isLoading: false 
+            }
+          }));
+        });
+      });
+    }
+  }, [wallets, selectedNetwork, setNetworkBalances, refreshBalanceForNetwork]);
+
+  // Helper function to get network symbol
+  const getNetworkSymbol = (networkId: string) => {
+    const networkMap: Record<string, string> = {
+      'ethereum': 'ETH',
+      'ethereum-sepolia': 'ETH',
+      'ethereum-goerli': 'ETH',
+      'polygon': 'MATIC',
+      'polygon-amoy': 'MATIC',
+      'bsc': 'BNB',
+      'bsc-testnet': 'tBNB',
+      'arbitrum': 'ETH',
+      'arbitrum-sepolia': 'ETH',
+      'optimism': 'ETH',
+      'optimism-sepolia': 'ETH',
+      'base': 'ETH',
+      'base-sepolia': 'ETH'
+    };
+    return networkMap[networkId] || 'ETH';
+  };
+
+  // Transaction functions
+  const fetchTransactionHistory = async () => {
+    if (!user?.id || wallets.length === 0) return;
+    
+    try {
+      setTransactionsLoading(true);
+      
+      // ✅ FETCH TRANSACTIONS FOR ALL WALLETS ON ALL NETWORKS
+      console.log('🔄 Fetching transactions for all wallets on all networks');
+      
+      // Get transactions for all wallets on all networks
+      const allTransactions = [];
+      const networksToFetch = selectedNetworkFilter === 'all' 
+        ? ['ethereum', 'ethereum-sepolia', 'polygon', 'polygon-amoy', 'bsc', 'bsc-testnet', 'arbitrum', 'arbitrum-sepolia', 'optimism', 'optimism-sepolia', 'base', 'base-sepolia']
+        : [selectedNetworkFilter];
+      
+      for (const wallet of wallets) {
+        for (const network of networksToFetch) {
+          try {
+            const walletTransactions = await WalletService.fetchWalletTransactions(wallet.wallet_address, network);
+            allTransactions.push(...walletTransactions);
+          } catch (error) {
+            console.error(`Failed to fetch transactions for wallet ${wallet.id} on ${network}:`, error);
+          }
+        }
+      }
+      
+      setTransactions(allTransactions);
+      console.log(`✅ Fetched ${allTransactions.length} transactions total`);
+      
+      if (allTransactions.length === 0) {
+        const networkText = selectedNetworkFilter === 'all' ? 'any network' : `${selectedNetworkFilter} network`;
+        console.log(`No transactions found on ${networkText}`);
+        showToast({
+          title: "No Transactions",
+          description: `No transaction history found on ${networkText}`,
+        });
+      }
+    } catch (error) {
+      console.error('Failed to fetch transaction history:', error);
+      showToast({
+        title: "Error",
+        description: "Failed to load transaction history from blockchain",
+        variant: "destructive"
+      });
+    } finally {
+      setTransactionsLoading(false);
+    }
+  };
+
+  const getFilteredTransactions = () => {
+    let filtered = transactions;
+    
+    if (selectedWalletFilter !== 'all') {
+      const selectedWallet = wallets.find(w => w.id === selectedWalletFilter);
+      if (selectedWallet) {
+        filtered = filtered.filter(tx => tx.from === selectedWallet.wallet_address || tx.to === selectedWallet.wallet_address);
+      }
+    }
+    
+    if (selectedNetworkFilter !== 'all') {
+      filtered = filtered.filter(tx => tx.network === selectedNetworkFilter);
+    }
+    
+    return filtered.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  };
+
+  const getExplorerUrl = (network: string, hash: string) => {
+    const explorerMap: Record<string, string> = {
+      'ethereum': `https://etherscan.io/tx/${hash}`,
+      'ethereum-sepolia': `https://sepolia.etherscan.io/tx/${hash}`,
+      'ethereum-goerli': `https://goerli.etherscan.io/tx/${hash}`,
+      'polygon': `https://polygonscan.com/tx/${hash}`,
+      'polygon-amoy': `https://amoy.polygonscan.com/tx/${hash}`,
+      'bsc': `https://bscscan.com/tx/${hash}`,
+      'bsc-testnet': `https://testnet.bscscan.com/tx/${hash}`,
+      'arbitrum': `https://arbiscan.io/tx/${hash}`,
+      'arbitrum-sepolia': `https://sepolia.arbiscan.io/tx/${hash}`,
+      'optimism': `https://optimistic.etherscan.io/tx/${hash}`,
+      'optimism-sepolia': `https://sepolia-optimism.etherscan.io/tx/${hash}`,
+      'base': `https://basescan.org/tx/${hash}`,
+      'base-sepolia': `https://sepolia.basescan.org/tx/${hash}`
+    };
+    return explorerMap[network];
+  };
+
+  // Utility function to copy to clipboard
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast({
+        title: "Copied!",
+        description: "Address copied to clipboard",
+      });
+    } catch (err) {
+      showToast({
+        title: "Copy Failed",
+        description: "Failed to copy to clipboard",
+        variant: "destructive"
+      });
+    }
+  };
+
+  // Handle wallet actions
+  const handleWalletAction = (action: string, wallet: any) => {
+    switch (action) {
+      case 'send':
+        openModal('send', wallet);
+        break;
+      case 'receive':
+        openModal('receive', wallet);
+        break;
+      case 'details':
+        openModal('details', wallet);
+        break;
+      case 'generate':
+        navigate('/wallet-generation');
+        break;
+      default:
+        break;
+    }
+  };
+
+  // Handle network switch modal
+  const handleShowNetworkSwitchModal = (wallet: any) => {
+    openModal('networkSwitch', wallet);
+  };
+
+  // Handle QR code generation
+  const handleShowQR = async (wallet: any) => {
+    openModal('qr', wallet);
+    // QR code generation logic would go here
+  };
+
+  // Handle export wallet
+  const handleExportWallet = (wallet: any) => {
+    openModal('export', wallet);
+  };
+
+  // Handle backup wallet
+  const handleBackupWallet = (wallet: any) => {
+    openModal('backup', wallet);
+  };
+
+  // Handle show history
+  const handleShowHistory = (wallet: any) => {
+    setSelectedWalletFilter(wallet.id);
+    showToast({
+      title: "Transaction History",
+      description: `Showing transactions for ${wallet.name}. Go to Transactions tab to view.`,
+    });
+  };
+
+  // Handle show security
+  const handleShowSecurity = (wallet: any) => {
+    openModal('security', wallet);
+  };
+
+  // Fetch transaction history when wallets change
+  useEffect(() => {
+    if (wallets.length > 0) {
+      fetchTransactionHistory();
+    }
+  }, [wallets]);
+
+  // Fetch transaction history when network filter changes
+  useEffect(() => {
+    if (wallets.length > 0) {
+      fetchTransactionHistory();
+    }
+  }, [selectedNetworkFilter]);
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#0D0D0D] flex items-center justify-center">
+        <div className="text-center">
+          <h2 className="text-2xl font-bold text-white mb-4">Please log in</h2>
+          <p className="text-[#B3B3B3]">You need to be logged in to access your wallet dashboard.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0D0D0D] p-6">
+      <div className="max-w-7xl mx-auto space-y-6">
+        {/* Header */}
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="text-3xl font-bold text-white mb-2">Wallet Dashboard</h1>
+            <p className="text-[#B3B3B3]">Multi-wallet portfolio with real-time analytics</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setHideBalances(!hideBalances)}
+              className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white hover:bg-[rgba(230,107,45,0.1)]"
+            >
+              {hideBalances ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </Button>
+            <Button 
+              className="vdex-gradient-button text-white"
+              onClick={() => handleWalletAction('generate', null)}
+            >
+              <Plus className="w-4 h-4 mr-2" />
+              Generate Wallet
+            </Button>
+          </div>
+        </div>
+
+        {/* Portfolio Overview */}
+        <PortfolioOverview 
+          wallets={wallets}
+          loading={loading}
+          hideBalances={hideBalances}
+          onRefresh={refreshBalances}
+        />
+
+        {/* Main Content Tabs */}
+        <Tabs defaultValue="overview" className="space-y-6">
+          <TabsList className="bg-[rgba(25,25,25,0.5)] border border-[rgba(230,107,45,0.2)]">
+            <TabsTrigger value="overview" className="data-[state=active]:bg-[#E66B2D]">Overview</TabsTrigger>
+            <TabsTrigger value="transactions" className="data-[state=active]:bg-[#E66B2D]">Transactions</TabsTrigger>
+            <TabsTrigger value="defi" className="data-[state=active]:bg-[#E66B2D]">DeFi</TabsTrigger>
+            <TabsTrigger value="analytics" className="data-[state=active]:bg-[#E66B2D]">AI Analytics</TabsTrigger>
+            <TabsTrigger value="social" className="data-[state=active]:bg-[#E66B2D]">Social Trading</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="overview" className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Wallets */}
+              <WalletList 
+                wallets={wallets}
+                hideBalances={hideBalances}
+                walletNetworks={walletNetworks}
+                networkBalances={networkBalances}
+                onWalletAction={handleWalletAction}
+                onCopyToClipboard={copyToClipboard}
+                onShowNetworkSwitchModal={handleShowNetworkSwitchModal}
+              />
+
+              {/* Assets - Placeholder for now */}
+              <div className="vdex-card">
+                <div className="p-6 text-center">
+                  <h3 className="text-white font-semibold mb-2">Asset Allocation</h3>
+                  <p className="text-[#B3B3B3]">Asset breakdown will be implemented here</p>
+                </div>
+              </div>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="transactions" className="space-y-6">
+            <div className="space-y-6">
+              {/* Transaction History Header */}
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-2xl font-bold text-white">Transaction History</h2>
+                  <p className="text-[#B3B3B3]">All transactions across your wallets</p>
+                </div>
+                <Button
+                  variant="outline"
+                  onClick={fetchTransactionHistory}
+                  disabled={transactionsLoading}
+                  className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white hover:bg-[rgba(230,107,45,0.1)]"
+                >
+                  <RefreshCw className={`w-4 h-4 mr-2 ${transactionsLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </Button>
+              </div>
+
+              {/* Network and Wallet Filters */}
+              <div className="flex flex-wrap gap-4 items-center">
+                {/* Network Filter */}
+                <div className="flex items-center gap-2">
+                  <span className="text-white text-sm">Network:</span>
+                  <select
+                    value={selectedNetworkFilter}
+                    onChange={(e) => setSelectedNetworkFilter(e.target.value)}
+                    className="bg-[rgba(25,25,25,0.5)] border border-[rgba(230,107,45,0.2)] text-white rounded-md px-3 py-2 text-sm"
+                  >
+                    <option value="all">All Networks</option>
+                    {[...new Set(wallets.map(w => w.network))].map(network => (
+                      <option key={network} value={network}>
+                        {network.charAt(0).toUpperCase() + network.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Wallet Filter */}
+                <div className="flex items-center gap-2">
+                  <span className="text-white text-sm">Wallet:</span>
+                  <select
+                    value={selectedWalletFilter}
+                    onChange={(e) => setSelectedWalletFilter(e.target.value)}
+                    className="bg-[rgba(25,25,25,0.5)] border border-[rgba(230,107,45,0.2)] text-white rounded-md px-3 py-2 text-sm"
+                  >
+                    <option value="all">All Wallets</option>
+                    {wallets.map(wallet => (
+                      <option key={wallet.id} value={wallet.id}>
+                        {wallet.name} ({wallet.network})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Transaction Count */}
+                <div className="text-sm text-[#B3B3B3]">
+                  {getFilteredTransactions().length} transaction{getFilteredTransactions().length !== 1 ? 's' : ''}
+                </div>
+              </div>
+
+              {/* Transaction List */}
+              <Card className="vdex-card">
+                <CardContent className="p-0">
+                  {transactionsLoading ? (
+                    <div className="text-center py-12">
+                      <RefreshCw className="w-8 h-8 text-[#E66B2D] animate-spin mx-auto mb-4" />
+                      <p className="text-[#B3B3B3]">Loading transactions...</p>
+                    </div>
+                  ) : transactions.length === 0 ? (
+                    <div className="text-center py-12">
+                      <Clock className="w-16 h-16 text-[#E66B2D] mx-auto mb-4" />
+                      <h3 className="text-white font-semibold mb-2">No Transactions Yet</h3>
+                      <p className="text-[#B3B3B3] mb-4">Your transaction history will appear here</p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[rgba(230,107,45,0.1)]">
+                      {getFilteredTransactions().map((tx) => (
+                        <div
+                          key={tx.id}
+                          className="p-4 hover:bg-[rgba(25,25,25,0.3)] transition-colors cursor-pointer"
+                          onClick={() => {
+                            setSelectedTransaction(tx);
+                            setShowTransactionDetails(true);
+                          }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                              <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
+                                tx.type === 'send' 
+                                  ? 'bg-red-500/20 text-red-400' 
+                                  : 'bg-green-500/20 text-green-400'
+                              }`}>
+                                {tx.type === 'outgoing' ? (
+                                  <Send className="w-5 h-5" />
+                                ) : (
+                                  <Download className="w-5 h-5" />
+                                )}
+                              </div>
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <h4 className="text-white font-semibold capitalize">
+                                    {tx.type === 'outgoing' ? 'Sent' : 'Received'}
+                                  </h4>
+                                  <Badge 
+                                    variant="secondary" 
+                                    className={`text-xs ${
+                                      tx.status === 'confirmed' 
+                                        ? 'bg-green-500/20 text-green-400' 
+                                        : tx.status === 'pending'
+                                        ? 'bg-yellow-500/20 text-yellow-400'
+                                        : 'bg-red-500/20 text-red-400'
+                                    }`}
+                                  >
+                                    {tx.status}
+                                  </Badge>
+                                  <Badge 
+                                    variant="outline" 
+                                    className="text-xs border-[rgba(230,107,45,0.3)] text-[#E66B2D]"
+                                  >
+                                    {tx.network}
+                                  </Badge>
+                                </div>
+                                <p className="text-[#B3B3B3] text-sm">
+                                  {new Date(tx.timestamp).toLocaleDateString()} at {new Date(tx.timestamp).toLocaleTimeString()}
+                                </p>
+                              </div>
+                            </div>
+                            
+                            <div className="text-right">
+                              <div className={`font-semibold ${
+                                tx.type === 'outgoing' ? 'text-red-400' : 'text-green-400'
+                              }`}>
+                                {tx.type === 'outgoing' ? '-' : '+'}{tx.amount} {getNetworkSymbol(tx.network)}
+                              </div>
+                              <p className="text-[#B3B3B3] text-sm">
+                                Block #{tx.blockNumber}
+                              </p>
+                            </div>
+                          </div>
+                          
+                          {/* Transaction Hash and Explorer Link */}
+                          <div className="mt-3 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[#B3B3B3] text-xs">Hash:</span>
+                              <span className="text-white text-xs font-mono">
+                                {tx.hash.slice(0, 8)}...{tx.hash.slice(-8)}
+                              </span>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-[#B3B3B3] hover:text-white h-6 w-6"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyToClipboard(tx.hash);
+                                }}
+                              >
+                                <Copy className="w-3 h-3" />
+                              </Button>
+                            </div>
+                            
+                            {/* View on Explorer Button */}
+                            {getExplorerUrl(tx.network, tx.hash) && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-[#E66B2D] hover:text-white hover:bg-[rgba(230,107,45,0.1)] text-xs"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  window.open(getExplorerUrl(tx.network, tx.hash), '_blank');
+                                }}
+                              >
+                                <ExternalLink className="w-3 h-3 mr-1" />
+                                View on Explorer
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="defi" className="space-y-6">
+            <div className="text-center py-12">
+              <h3 className="text-white font-semibold mb-2">DeFi Section</h3>
+              <p className="text-[#B3B3B3]">DeFi section will be implemented here</p>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="analytics" className="space-y-6">
+            <div className="text-center py-12">
+              <h3 className="text-white font-semibold mb-2">AI Analytics</h3>
+              <p className="text-[#B3B3B3]">AI Analytics section will be implemented here</p>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="social" className="space-y-6">
+            <div className="text-center py-12">
+              <h3 className="text-white font-semibold mb-2">Social Trading</h3>
+              <p className="text-[#B3B3B3]">Social Trading section will be implemented here</p>
+            </div>
+          </TabsContent>
+        </Tabs>
+
+        {/* Modals */}
+        <SendTransactionModal 
+          isOpen={modals.send}
+          onClose={() => closeModal('send')}
+          wallet={modals.selectedWallet}
+          selectedNetwork={selectedNetwork}
+          networkBalances={networkBalances}
+          onCopyToClipboard={copyToClipboard}
+          onRefreshBalances={refreshBalances}
+        />
+
+        {/* Receive Modal */}
+        <Dialog open={modals.receive} onOpenChange={() => closeModal('receive')}>
+          <DialogContent className="bg-[#0D0D0D] border border-[rgba(230,107,45,0.2)] text-white max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Download className="w-5 h-5 text-[#E66B2D]" />
+                Receive
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 text-center">
+              {modals.selectedWallet && (
+                <>
+                  <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                    <h3 className="text-white font-semibold mb-2">{modals.selectedWallet.name}</h3>
+                    <p className="text-[#B3B3B3] text-sm mb-3">Share this address to receive funds</p>
+                    <div className="bg-[rgba(25,25,25,0.5)] p-3 rounded-lg border border-[rgba(230,107,45,0.2)]">
+                      <p className="text-white font-mono text-sm break-all">
+                        {modals.selectedWallet.address}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex gap-3">
+                    <Button
+                      variant="outline"
+                      onClick={() => copyToClipboard(modals.selectedWallet.address)}
+                      className="flex-1 border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                    >
+                      <Copy className="w-4 h-4 mr-2" />
+                      Copy Address
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => closeModal('receive')}
+                      className="flex-1 border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                    >
+                      Close
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Wallet Details Modal */}
+        <Dialog open={modals.details} onOpenChange={() => closeModal('details')}>
+          <DialogContent className="bg-[#0D0D0D] border border-[rgba(230,107,45,0.2)] text-white max-w-2xl max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Settings className="w-5 h-5 text-[#E66B2D]" />
+                Wallet Details
+              </DialogTitle>
+            </DialogHeader>
+            {modals.selectedWallet && (
+              <div className="space-y-6">
+                {/* Wallet Info */}
+                <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                  <h3 className="text-white font-semibold mb-3">Wallet Information</h3>
+                  <div className="space-y-3">
+                    <div className="flex justify-between">
+                      <span className="text-[#B3B3B3]">Name:</span>
+                      <span className="text-white">{modals.selectedWallet.name}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#B3B3B3]">Type:</span>
+                      <span className="text-white">{modals.selectedWallet.type}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#B3B3B3]">Network:</span>
+                      <Badge variant="secondary" className="bg-[rgba(230,107,45,0.1)] text-[#E66B2D]">
+                        {selectedNetwork}
+                      </Badge>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#B3B3B3]">Balance:</span>
+                      <span className="text-white font-semibold">
+                        {(() => {
+                          const cacheKey = `${modals.selectedWallet.id}-${selectedNetwork}`;
+                          const networkBalance = networkBalances[cacheKey];
+                          if (networkBalance && !networkBalance.isLoading) {
+                            return `${networkBalance.balance} ${networkBalance.symbol}`;
+                          } else {
+                            return 'Loading...';
+                          }
+                        })()}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Address Section */}
+                <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                  <h3 className="text-white font-semibold mb-3">Address</h3>
+                  <div className="bg-[rgba(25,25,25,0.5)] p-3 rounded-lg border border-[rgba(230,107,45,0.2)]">
+                    <p className="text-white font-mono text-sm break-all">
+                      {modals.selectedWallet.address}
+                    </p>
+                  </div>
+                  <div className="flex gap-2 mt-3">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => copyToClipboard(modals.selectedWallet.address)}
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                    >
+                      <Copy className="w-4 h-4 mr-2" />
+                      Copy Address
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => handleShowQR(modals.selectedWallet)}
+                    >
+                      <QrCode className="w-4 h-4 mr-2" />
+                      Show QR
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Actions */}
+                <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                  <h3 className="text-white font-semibold mb-3">Actions</h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Button
+                      size="sm"
+                      className="bg-[#E66B2D] hover:bg-[#FF7F3E] text-white"
+                      onClick={() => {
+                        closeModal('details');
+                        handleWalletAction('send', modals.selectedWallet);
+                      }}
+                    >
+                      <Send className="w-4 h-4 mr-2" />
+                      Send
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => {
+                        closeModal('details');
+                        handleWalletAction('receive', modals.selectedWallet);
+                      }}
+                    >
+                      <Download className="w-4 h-4 mr-2" />
+                      Receive
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => handleShowHistory(modals.selectedWallet)}
+                    >
+                      <HistoryIcon className="w-4 h-4 mr-2" />
+                      History
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => handleShowSecurity(modals.selectedWallet)}
+                    >
+                      <Shield className="w-4 h-4 mr-2" />
+                      Security
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Advanced Actions */}
+                <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                  <h3 className="text-white font-semibold mb-3">Advanced Actions</h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => handleExportWallet(modals.selectedWallet)}
+                    >
+                      <Key className="w-4 h-4 mr-2" />
+                      Export Keys
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => handleBackupWallet(modals.selectedWallet)}
+                    >
+                      <Download className="w-4 h-4 mr-2" />
+                      Backup
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                      onClick={() => handleShowNetworkSwitchModal(modals.selectedWallet)}
+                    >
+                      <Globe className="w-4 h-4 mr-2" />
+                      Switch Network
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => closeModal('details')}
+                    className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        {/* QR Code Modal */}
+        <Dialog open={modals.qr} onOpenChange={() => closeModal('qr')}>
+          <DialogContent className="bg-[#0D0D0D] border border-[rgba(230,107,45,0.2)] text-white max-w-md max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <QrCode className="w-5 h-5 text-[#E66B2D]" />
+                Wallet QR Code
+              </DialogTitle>
+            </DialogHeader>
+            {modals.selectedWallet && (
+              <div className="space-y-4">
+                <div className="text-center">
+                  <div className="bg-white p-4 rounded-lg inline-block">
+                    <div className="w-48 h-48 bg-gray-200 rounded flex items-center justify-center">
+                      <QrCode className="w-24 h-24 text-gray-400" />
+                    </div>
+                  </div>
+                </div>
+                <div className="text-center">
+                  <p className="text-[#B3B3B3] text-sm mb-2">Scan this QR code to get the wallet address</p>
+                  <p className="text-white font-mono text-xs break-all">
+                    {modals.selectedWallet.address || modals.selectedWallet.wallet_address || 'Address not available'}
+                  </p>
+                </div>
+                <div className="flex justify-center gap-3">
+                  <Button
+                    variant="outline"
+                    onClick={() => copyToClipboard(modals.selectedWallet.address)}
+                    className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                  >
+                    <Copy className="w-4 h-4 mr-2" />
+                    Copy Address
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => closeModal('qr')}
+                    className="border-[rgba(230,107,45,0.2)] text-[#B3B3B3] hover:text-white"
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Network Switch Modal */}
+        <Dialog open={modals.networkSwitch} onOpenChange={() => closeModal('networkSwitch')}>
+          <DialogContent className="bg-[#0D0D0D] border border-[rgba(230,107,45,0.2)] text-white max-w-2xl max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Globe className="w-5 h-5 text-[#E66B2D]" />
+                Switch Network
+              </DialogTitle>
+            </DialogHeader>
+            {modals.selectedWallet && (
+              <div className="space-y-6">
+                <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
+                  <div className="flex items-center gap-2 mb-2">
+                    <Info className="w-5 h-5 text-yellow-400" />
+                    <span className="text-yellow-400 font-semibold">Network Switching</span>
+                  </div>
+                  <p className="text-yellow-300 text-sm">
+                    Switching networks will change how your wallet interacts with different blockchains.
+                  </p>
+                </div>
+
+                <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                  <h3 className="text-white font-semibold mb-3">Current Network</h3>
+                  <div className="flex items-center gap-3 p-3 bg-[rgba(25,25,25,0.5)] rounded-lg">
+                    <div className={`w-3 h-3 rounded-full ${
+                      selectedNetwork === 'ethereum' ? 'bg-blue-500' :
+                      selectedNetwork === 'ethereum-sepolia' ? 'bg-blue-400' :
+                      selectedNetwork === 'ethereum-goerli' ? 'bg-blue-300' :
+                      selectedNetwork === 'polygon' ? 'bg-purple-500' :
+                      selectedNetwork === 'polygon-amoy' ? 'bg-purple-400' :
+                      selectedNetwork === 'bsc' ? 'bg-yellow-500' :
+                      selectedNetwork === 'bsc-testnet' ? 'bg-yellow-400' :
+                      selectedNetwork === 'arbitrum' ? 'bg-cyan-500' :
+                      selectedNetwork === 'arbitrum-sepolia' ? 'bg-cyan-400' :
+                      selectedNetwork === 'optimism' ? 'bg-red-500' :
+                      selectedNetwork === 'optimism-sepolia' ? 'bg-red-400' :
+                      selectedNetwork === 'base' ? 'bg-blue-600' :
+                      selectedNetwork === 'base-sepolia' ? 'bg-blue-500' :
+                      selectedNetwork === 'all' ? 'bg-gray-600' :
+                      'bg-gray-500'
+                    }`}></div>
+                    <span className="text-white font-medium">
+                      {selectedNetwork === 'ethereum' ? 'Ethereum' :
+                       selectedNetwork === 'ethereum-sepolia' ? 'Ethereum Sepolia' :
+                       selectedNetwork === 'ethereum-goerli' ? 'Ethereum Goerli' :
+                       selectedNetwork === 'polygon' ? 'Polygon' :
+                       selectedNetwork === 'polygon-amoy' ? 'Polygon Amoy' :
+                       selectedNetwork === 'bsc' ? 'BNB Smart Chain' :
+                       selectedNetwork === 'bsc-testnet' ? 'BSC Testnet' :
+                       selectedNetwork === 'arbitrum' ? 'Arbitrum One' :
+                       selectedNetwork === 'arbitrum-sepolia' ? 'Arbitrum Sepolia' :
+                       selectedNetwork === 'optimism' ? 'Optimism' :
+                       selectedNetwork === 'optimism-sepolia' ? 'Optimism Sepolia' :
+                       selectedNetwork === 'base' ? 'Base' :
+                       selectedNetwork === 'base-sepolia' ? 'Base Sepolia' :
+                       selectedNetwork === 'all' ? 'All Networks' :
+                       selectedNetwork}
+                    </span>
+                    <Badge variant="secondary" className="bg-green-500/20 text-green-400 text-xs">
+                      Active
+                    </Badge>
+                  </div>
+                </div>
+
+                <div className="p-4 bg-[rgba(25,25,25,0.3)] rounded-lg">
+                  <h3 className="text-white font-semibold mb-3">Available Networks</h3>
+                  
+                  {/* Mainnets */}
+                  <div className="mb-4">
+                    <h4 className="text-[#E66B2D] font-medium mb-2 flex items-center gap-2">
+                      <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                      Mainnets
+                    </h4>
+                    <div className="space-y-2">
+                      {[
+                        { id: 'ethereum', name: 'Ethereum', symbol: 'ETH', color: 'bg-blue-500', chainId: 1 },
+                        { id: 'polygon', name: 'Polygon', symbol: 'MATIC', color: 'bg-purple-500', chainId: 137 },
+                        { id: 'bsc', name: 'BNB Smart Chain', symbol: 'BNB', color: 'bg-yellow-500', chainId: 56 },
+                        { id: 'arbitrum', name: 'Arbitrum One', symbol: 'ETH', color: 'bg-cyan-500', chainId: 42161 },
+                        { id: 'optimism', name: 'Optimism', symbol: 'ETH', color: 'bg-red-500', chainId: 10 },
+                        { id: 'base', name: 'Base', symbol: 'ETH', color: 'bg-blue-600', chainId: 8453 }
+                      ].map((network) => (
+                        <div
+                          key={network.id}
+                          className={`flex items-center justify-between p-3 rounded-lg cursor-pointer transition-colors ${
+                            selectedNetwork === network.id
+                              ? 'bg-[rgba(230,107,45,0.1)] border border-[rgba(230,107,45,0.3)]'
+                              : 'bg-[rgba(25,25,25,0.5)] hover:bg-[rgba(25,25,25,0.7)]'
+                          }`}
+                          onClick={() => {
+                            handleNetworkSwitch(modals.selectedWallet?.id || '', network.id);
+                            closeModal('networkSwitch');
+                          }}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className={`w-3 h-3 rounded-full ${network.color}`}></div>
+                            <div>
+                              <div className="text-white font-medium">{network.name}</div>
+                              <div className="text-[#B3B3B3] text-sm">{network.symbol}</div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-white text-sm font-medium">{network.symbol}</div>
+                            <div className="text-[#B3B3B3] text-xs">Mainnet</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Testnets */}
+                  <div>
+                    <h4 className="text-[#E66B2D] font-medium mb-2 flex items-center gap-2">
+                      <div className="w-2 h-2 bg-orange-500 rounded-full"></div>
+                      Testnets
+                    </h4>
+                    <div className="space-y-2">
+                      {[
+                        { id: 'ethereum-sepolia', name: 'Ethereum Sepolia', symbol: 'ETH', color: 'bg-blue-400', chainId: 11155111 },
+                        { id: 'ethereum-goerli', name: 'Ethereum Goerli', symbol: 'ETH', color: 'bg-blue-300', chainId: 5 },
+                        { id: 'polygon-amoy', name: 'Polygon Amoy', symbol: 'MATIC', color: 'bg-purple-400', chainId: 80002 },
+                        { id: 'bsc-testnet', name: 'BNB Smart Chain Testnet', symbol: 'tBNB', color: 'bg-yellow-400', chainId: 97 },
+                        { id: 'arbitrum-sepolia', name: 'Arbitrum Sepolia', symbol: 'ETH', color: 'bg-cyan-400', chainId: 421614 },
+                        { id: 'optimism-sepolia', name: 'Optimism Sepolia', symbol: 'ETH', color: 'bg-red-400', chainId: 11155420 },
+                        { id: 'base-sepolia', name: 'Base Sepolia', symbol: 'ETH', color: 'bg-blue-500', chainId: 84532 }
+                      ].map((network) => (
+                        <div
+                          key={network.id}
+                          className={`flex items-center justify-between p-3 rounded-lg cursor-pointer transition-colors ${
+                            selectedNetwork === network.id
+                              ? 'bg-[rgba(230,107,45,0.1)] border border-[rgba(230,107,45,0.3)]'
+                              : 'bg-[rgba(25,25,25,0.5)] hover:bg-[rgba(25,25,25,0.7)]'
+                          }`}
+                          onClick={() => {
+                            handleNetworkSwitch(modals.selectedWallet?.id || '', network.id);
+                            closeModal('networkSwitch');
+                          }}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className={`w-3 h-3 rounded-full ${network.color}`}></div>
+                            <div>
+                              <div className="text-white font-medium">{network.name}</div>
+                              <div className="text-[#B3B3B3] text-sm">{network.symbol}</div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-white text-sm font-medium">{network.symbol}</div>
+                            <div className="text-[#B3B3B3] text-xs">Testnet</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      </div>
+    </div>
+  );
+};
+
+export default WalletDashboardNew;

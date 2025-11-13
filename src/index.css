@@ -1,0 +1,118 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@100;200;300;400;500;600;700;800;900&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 215 28% 5%; /* #0D0D0D */
+    --foreground: 0 0% 100%; /* #FFFFFF */
+    --card: 216 18% 10%; /* rgba(25, 25, 25, 0.85) */
+    --card-foreground: 0 0% 100%;
+    --popover: 216 18% 10%;
+    --popover-foreground: 0 0% 100%;
+    --primary: 15 89% 56%; /* #E66B2D */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 216 18% 15%; /* darker variant */
+    --secondary-foreground: 0 0% 70%; /* #B3B3B3 */
+    --muted: 216 18% 15%;
+    --muted-foreground: 0 0% 70%; /* #B3B3B3 */
+    --accent: 15 89% 56%; /* #E66B2D */
+    --accent-foreground: 0 0% 100%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 142 70% 45%;
+    --success-foreground: 0 0% 100%;
+    --border: 15 89% 56% / 0.2; /* rgba(230, 107, 45, 0.2) */
+    --input: 216 18% 10%;
+    --ring: 15 89% 56%; /* #E66B2D */
+    --radius: 1rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: 'Poppins', sans-serif;
+  }
+}
+
+/* V-DEX Theme Utilities */
+.vdex-glass {
+  @apply bg-[rgba(25,25,25,0.85)] backdrop-blur-lg border border-[rgba(230,107,45,0.2)];
+  border-radius: 16px;
+}
+
+.vdex-glass-hover {
+  @apply transition-all duration-300 hover:bg-[rgba(25,25,25,0.95)] hover:border-[rgba(230,107,45,0.3)];
+}
+
+.vdex-gradient-text {
+  @apply bg-clip-text text-transparent bg-gradient-to-r from-[#E66B2D] to-[#FF7F3E];
+}
+
+.vdex-gradient-button {
+  @apply bg-gradient-to-r from-[#E66B2D] to-[#FF7F3E] hover:from-[#FF7F3E] hover:to-[#E66B2D] transition-all duration-300 shadow-lg hover:shadow-xl;
+  border-radius: 16px;
+}
+
+.vdex-card {
+  @apply bg-[rgba(25,25,25,0.85)] border border-[rgba(230,107,45,0.2)] backdrop-blur-lg;
+  border-radius: 16px;
+}
+
+.vdex-button {
+  border-radius: 16px;
+  @apply transition-all duration-200;
+}
+
+.vdex-navbar {
+  @apply bg-[rgba(15,15,15,0.7)] backdrop-blur-md border-b border-[rgba(230,107,45,0.1)] shadow-lg;
+}
+
+.vdex-sidebar {
+  @apply bg-[rgba(25,25,25,0.85)] backdrop-blur-lg border-r border-[rgba(230,107,45,0.2)];
+}
+
+.vdex-accent {
+  color: #E66B2D;
+}
+
+.vdex-hover-accent {
+  @apply hover:text-[#E66B2D] transition-colors duration-200;
+}
+
+.vdex-bg-primary {
+  background-color: #0D0D0D;
+}
+
+.vdex-text-primary {
+  color: #FFFFFF;
+}
+
+.vdex-text-secondary {
+  color: #B3B3B3;
+}
+
+/* Scrollbar Styling */
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(25, 25, 25, 0.5);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(230, 107, 45, 0.5);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(230, 107, 45, 0.8);
+}
